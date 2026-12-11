@@ -8,7 +8,6 @@ import {
   UserGroupIcon,
   BanknotesIcon,
   CubeIcon,
-  ExclamationTriangleIcon,
 } from '@heroicons/react/24/outline';
 import clsx from 'clsx';
 import { Pagination } from '../components/ui/Pagination';
@@ -30,6 +29,8 @@ interface PaginatedNotifications {
   previous: string | null;
   results: NotificationItem[];
   unread_count: number;
+  // Per-section totals for the current read filter (absent on older backends).
+  section_counts?: Record<NotifSection, number>;
 }
 
 function getNotifLink(n: NotificationItem): string | null {
@@ -49,10 +50,46 @@ function timeAgo(dateStr: string): string {
   }
 }
 
+// Which Scribe section a notification came from. The backend prefixes every
+// Thrift/Inventory notif_type with its section; un-prefixed types are Ajo
+// groups. Icons match the sidebar's icon for that section.
+type NotifSection = 'ajo' | 'thrift' | 'inventory';
+
+function notifSection(type: string): NotifSection {
+  if (type.startsWith('thrift')) return 'thrift';
+  if (type.startsWith('inventory')) return 'inventory';
+  return 'ajo';
+}
+
+const SECTION_LABEL: Record<NotifSection, string> = {
+  ajo: 'Ajo Groups',
+  thrift: 'Thrift',
+  inventory: 'Inventory',
+};
+
+type SectionKey = 'all' | NotifSection;
+
+const SECTION_TABS: { key: SectionKey; label: string; Icon?: typeof UserGroupIcon; color?: string }[] = [
+  { key: 'all',       label: 'All' },
+  { key: 'ajo',       label: 'Ajo Groups', Icon: UserGroupIcon, color: 'text-(--primary)' },
+  { key: 'thrift',    label: 'Thrift',     Icon: BanknotesIcon, color: 'text-blue-600' },
+  { key: 'inventory', label: 'Inventory',  Icon: CubeIcon,      color: 'text-purple-600' },
+];
+
+const SECTION_CHIP: Record<NotifSection, string> = {
+  ajo: 'bg-(--primary)/15 text-(--primary)',
+  thrift: 'bg-blue-500/15 text-blue-600',
+  inventory: 'bg-purple-500/15 text-purple-600',
+};
+
+
+// Same icon the sidebar uses for each section, so a notification's origin is
+// recognisable at a glance: people = Ajo, banknotes = Thrift, cube = Inventory.
 function NotifIcon({ type }: { type: string }) {
-  if (type.startsWith('thrift')) return <BanknotesIcon className="h-5 w-5 text-blue-600" />;
-  if (type.startsWith('inventory')) return <CubeIcon className="h-5 w-5 text-purple-600" />;
-  if (type.includes('low_stock') || type.includes('expiry')) return <ExclamationTriangleIcon className="h-5 w-5 text-yellow-600" />;
+  // Same box for every section; icon shape and colour identify the section.
+  const section = notifSection(type);
+  if (section === 'thrift') return <BanknotesIcon className="h-5 w-5 text-blue-600" />;
+  if (section === 'inventory') return <CubeIcon className="h-5 w-5 text-purple-600" />;
   return <UserGroupIcon className="h-5 w-5 text-(--primary)" />;
 }
 
@@ -72,13 +109,15 @@ export default function NotificationsPage() {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const [filter, setFilter] = useState<FilterKey>('all');
+  const [section, setSection] = useState<SectionKey>('all');
   const [page, setPage] = useState(1);
 
   const { data, isLoading } = useQuery<PaginatedNotifications>({
-    queryKey: ['notifications-page', filter, page],
+    queryKey: ['notifications-page', filter, section, page],
     queryFn: () => {
       const params = new URLSearchParams({ page: String(page) });
       if (filter === 'unread') params.set('unread', 'true');
+      if (section !== 'all') params.set('section', section);
       return api.get(`/notifications/?${params}`).then((r) => r.data);
     },
     refetchInterval: 30_000,
@@ -105,6 +144,12 @@ export default function NotificationsPage() {
   const displayed = items;
   const totalCount = data?.count ?? 0;
   const totalPages = Math.max(1, Math.ceil(totalCount / 20));
+  const sectionCounts = data?.section_counts;
+  // Count across all sections for the current read filter, so the "All" read
+  // pill doesn't shrink when a section tab is picked.
+  const allSectionsCount = sectionCounts
+    ? sectionCounts.ajo + sectionCounts.thrift + sectionCounts.inventory
+    : totalCount;
 
   function handleClick(n: NotificationItem) {
     if (!n.is_read) markOneMutation.mutate(n.id);
@@ -146,9 +191,40 @@ export default function NotificationsPage() {
                 : 'bg-(--surface) border border-(--border) text-(--text-secondary) hover:text-(--text-primary)',
             )}
           >
-            {f === 'all' ? `All (${data?.count ?? 0})` : `Unread (${unreadCount})`}
+            {f === 'all'
+              ? (filter === 'all' ? `All (${allSectionsCount})` : 'All')
+              : `Unread (${unreadCount})`}
           </button>
         ))}
+      </div>
+
+      {/* Section tabs */}
+      <div role="tablist" aria-label="Notification section" className="flex gap-1 overflow-x-auto border-b border-(--border)">
+        {SECTION_TABS.map(({ key, label, Icon, color }) => {
+          const active = section === key;
+          const count = key === 'all' ? allSectionsCount : sectionCounts?.[key];
+          return (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => { setSection(key); setPage(1); }}
+              className={clsx(
+                'inline-flex items-center gap-1.5 whitespace-nowrap px-3 py-2 -mb-px border-b-2 text-sm font-semibold transition-colors',
+                active
+                  ? 'border-(--primary) text-(--text-primary)'
+                  : 'border-transparent text-(--text-secondary) hover:text-(--text-primary)',
+              )}
+            >
+              {Icon && <Icon className={clsx('h-4 w-4', color)} aria-hidden="true" />}
+              {label}
+              {count !== undefined && (
+                <span className="text-xs font-medium text-(--text-muted)">{count}</span>
+              )}
+            </button>
+          );
+        })}
       </div>
 
       {/* Loading skeletons */}
@@ -165,7 +241,8 @@ export default function NotificationsPage() {
         <div className="text-center py-16">
           <BellIcon className="h-12 w-12 text-(--text-muted) mx-auto mb-3" />
           <p className="text-(--text-muted) text-sm">
-            {filter === 'unread' ? 'No unread notifications.' : 'No notifications yet.'}
+            {filter === 'unread' ? 'No unread notifications' : 'No notifications'}
+            {section !== 'all' ? ` in ${SECTION_LABEL[section]}.` : filter === 'unread' ? '.' : ' yet.'}
           </p>
         </div>
       )}
@@ -200,7 +277,15 @@ export default function NotificationsPage() {
                     )}
                   </div>
                   <p className="text-sm text-(--text-secondary) mt-0.5 leading-snug">{n.body}</p>
-                  <p className="text-xs text-(--text-muted) mt-1">{timeAgo(n.created_at)}</p>
+                  <div className="flex items-center gap-2 mt-1.5">
+                    <span className={clsx(
+                      'inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold',
+                      SECTION_CHIP[notifSection(n.notif_type)],
+                    )}>
+                      {SECTION_LABEL[notifSection(n.notif_type)]}
+                    </span>
+                    <p className="text-xs text-(--text-muted)">{timeAgo(n.created_at)}</p>
+                  </div>
                 </div>
               </div>
             </Tag>

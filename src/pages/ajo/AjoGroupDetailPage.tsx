@@ -89,6 +89,9 @@ interface Cycle {
   can_normal_close: boolean;
   force_close_requested: boolean;
   force_close_acceptor_count: number;
+  // Whether the viewing user has already accepted the pending early close.
+  // Optional so an older backend (field absent) still shows the button.
+  has_accepted_force_close?: boolean;
   collector_id: number | null;
   collector_name: string | null;
 }
@@ -1626,8 +1629,14 @@ function CyclesTab({
                     </button>
                   )}
 
-                  {/* Accept early close — all members can accept */}
-                  {cycle.status === 'active' && cycle.force_close_requested && (
+                  {/* Accept early close — all members can accept, once each */}
+                  {cycle.status === 'active' && cycle.force_close_requested && cycle.has_accepted_force_close && (
+                    <span className="px-3 py-1.5 rounded-lg bg-green-100 text-green-700 text-xs font-semibold inline-flex items-center gap-1">
+                      <CheckCircleIcon className="h-3.5 w-3.5" />
+                      {t('groupDetail.cyclesTab.youAcceptedEarlyClose')}
+                    </span>
+                  )}
+                  {cycle.status === 'active' && cycle.force_close_requested && !cycle.has_accepted_force_close && (
                     <button
                       type="button"
                       onClick={() => acceptForceCloseMutation.mutate(cycle.id)}
